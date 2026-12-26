@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>مكتبتي</title>
+<meta name="claude:search" content="مكتبة وقارئ كتب PDF و EPUB باللغة العربية بأسلوب Moon+ Reader. يضيف القارئ كتبه من جهازه، فتظهر على رفوف خشبية، ويقرؤها بوضع نهاري أو ورقي أو ليلي مع حفظ آخر صفحة.">
+<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@700&family=IBM+Plex+Sans+Arabic:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1ef;--ink:#172421;--bar:#14463c;--wood:#a8713d;--edge:#6e4522;--gold:#f0c56a;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101a18;--ink:#e3ece9;--wood:#6b4526;--edge:#3f2813;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101a18;--ink:#e3ece9;--wood:#6b4526;--edge:#3f2813;color-scheme:dark}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:'IBM Plex Sans Arabic',Tahoma,sans-serif}
+[hidden]{display:none!important}
+header{background:var(--bar);color:#fff;padding:14px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+h1{font-family:Amiri,serif;margin:0;margin-inline-end:auto;color:var(--gold)}
+button,.btn,input{font:inherit;border:0;border-radius:8px;padding:8px 14px}
+button,.btn{background:#ffffff26;color:#fff;cursor:pointer}
+.btn{background:var(--gold);color:#23190a;font-weight:600}
+input[type=search]{background:#fff;color:#172421;flex:1 1 160px;max-width:320px}
+:focus-visible{outline:3px solid var(--gold)}
+#note{padding:0 16px}
+#shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));row-gap:22px;padding:16px 0}
+.book{display:flex;flex-direction:column;align-items:center;text-align:center;border-bottom:14px solid var(--wood);box-shadow:0 6px 0 var(--edge);padding:0 8px}
+.cover{width:100%;max-width:130px;aspect-ratio:2/3;padding:8px;border-radius:3px 0 0 3px;background:#7a2e2e center/cover;border-inline-start:5px solid #0005;font-family:Amiri,serif;overflow:hidden;color:#fff}
+.meta{font-size:.75rem;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:4px 0}
+.del{background:none;color:var(--ink);padding:0 6px;font-size:.75rem}
+#reader{position:fixed;inset:0;display:flex;flex-direction:column;background:#fff;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);z-index:5}
+.bar{background:var(--bar);color:#fff;display:flex;gap:6px;align-items:center;padding:8px}
+.bar span{flex:1;text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#view{flex:1;overflow:auto;min-height:0;direction:ltr}
+canvas{display:block;margin:auto}
+#range{flex:1;min-width:60px}
+#reader.sepia{background:#f3e7cd}.sepia canvas{filter:sepia(.55)}
+#reader.night{background:#111}.night canvas{filter:invert(.9) hue-rotate(180deg)}
+</style>
+</head>
+<body>
+<header>
+<h1>مكتبتي</h1>
+<input type="search" id="q" placeholder="ابحث عن كتاب" aria-label="ابحث عن كتاب">
+<label class="btn">أضف كتبا<input type="file" id="add" accept=".pdf,.epub" multiple hidden></label>
+</header>
+<p id="note" role="status"></p>
+<main id="shelf"></main>
+<div id="reader" hidden>
+<div class="bar"><button id="close">رجوع</button><span id="title"></span><button id="theme">نهاري</button><button id="zout" aria-label="تصغير">−</button><button id="zin" aria-label="تكبير">+</button></div>
+<div id="view"></div>
+<div class="bar"><button id="prev">السابق</button><input type="range" id="range" min="1" aria-label="الصفحة"><span id="num" style="flex:0 0 auto"></span><button id="next">التالي</button></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let books=[],db,cur,pdf,ep,rend,zoom=1,theme=0,task;
+const themes=[['','نهاري','#fff','#111'],['sepia','ورقي','#f3e7cd','#3b2f1e'],['night','ليلي','#111','#ddd']];
+const tx=m=>db.transaction('b',m).objectStore('b');
+function save(b){if(b.url){try{localStorage.setItem(b.id,JSON.stringify({page:b.page,cfi:b.cfi,pct:b.pct}))}catch(e){}return}if(!db)return;try{tx('readwrite').put(b).onerror=fail}catch(e){fail()}}
+function fail(){$('note').textContent='تعذر الحفظ في هذا المتصفح، ستبقى الكتب حتى إغلاق الصفحة فقط.'}
+function load(){try{const r=indexedDB.open('maktaba',1);r.onupgradeneeded=()=>r.result.createObjectStore('b',{keyPath:'id'});r.onsuccess=()=>{db=r.result;tx('readonly').getAll().onsuccess=e=>{books=e.target.result.concat(books);draw()}};r.onerror=fail}catch(e){fail()}}
+function draw(){
+ const q=$('q').value.trim().toLowerCase(),s=$('shelf');s.textContent='';
+ const list=books.filter(b=>b.name.toLowerCase().includes(q));
+ $('note').textContent=list.length?'':books.length?'لا يوجد كتاب بهذا الاسم.':hosted?'لا توجد كتب بعد.':'رفوفك فارغة. اضغط «أضف كتبا» واختر ملفات PDF أو EPUB من جهازك.';
+ for(const b of list){
+  const d=document.createElement('div');d.className='book';
+  const c=document.createElement('button');c.className='cover';c.setAttribute('aria-label',b.name);
+  if(b.cover)c.style.backgroundImage=`url(${b.cover})`;else c.textContent=b.name;
+  c.onclick=()=>open(b);
+  const m=document.createElement('div');m.className='meta';m.textContent=b.name;
+  const x=document.createElement('button');x.className='del';x.textContent=(b.pct||0)+'% · حذف';
+  x.onclick=()=>{if(!x.dataset.ok){x.dataset.ok=1;x.textContent='اضغط للتأكيد';return}books=books.filter(k=>k!==b);try{tx('readwrite').delete(b.id)}catch(e){}draw()};
+  d.append(c,m);if(!b.url)d.append(x);s.append(d)}
+}
+async function bytes(b){if(b.file)return b.file.arrayBuffer();const r=await fetch(b.url);if(!r.ok)throw Error();return r.arrayBuffer()}
+const host=location.hostname,hosted=host.endsWith('.github.io');
+async function publicBooks(){
+ const owner=host.split('.')[0],seg=location.pathname.split('/')[1],repo=seg&&!seg.endsWith('.html')?seg:host;
+ try{const r=await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/books`);if(!r.ok)throw Error();
+  for(const f of await r.json()){if(!/\.(pdf|epub)$/i.test(f.name))continue;
+   let p={};try{p=JSON.parse(localStorage.getItem('r'+f.sha))||{}}catch(e){}
+   books.push({...p,id:'r'+f.sha,name:f.name.replace(/\.(pdf|epub)$/i,''),type:/epub$/i.test(f.name)?'epub':'pdf',url:'books/'+encodeURIComponent(f.name)})}
+  draw()}catch(e){$('note').textContent='لم تظهر الكتب بعد. تأكد من وجود مجلد books ثم أعد تحميل الصفحة.'}
+}
+async function pdfCover(data){
+ const doc=await pdfjsLib.getDocument({data,isEvalSupported:false}).promise,p=await doc.getPage(1);
+ const v=p.getViewport({scale:260/p.getViewport({scale:1}).width}),c=document.createElement('canvas');c.width=v.width;c.height=v.height;
+ await p.render({canvasContext:c.getContext('2d'),viewport:v}).promise;doc.destroy();return c.toDataURL('image/jpeg',.7)
+}
+$('add').onchange=async e=>{
+ for(const f of e.target.files){
+  const b={id:Date.now()+f.name,name:f.name.replace(/\.(pdf|epub)$/i,''),type:/epub$/i.test(f.name)?'epub':'pdf',file:f};
+  if(b.type=='pdf')try{b.cover=await pdfCover(await f.arrayBuffer())}catch(err){}
+  books.push(b);draw();save(b)
+ }
+ e.target.value=''
+};
+async function open(b){
+ cur=b;zoom=1;$('title').textContent=b.name;$('view').textContent='';$('reader').hidden=false;
+ $('range').hidden=b.type!='pdf';$('num').textContent='';
+ try{
+  const data=await bytes(b);
+  if(b.type=='pdf'){pdf=await pdfjsLib.getDocument({data,isEvalSupported:false}).promise;$('range').max=pdf.numPages;b.page=b.page||1;render()}
+  else{ep=ePub(data);rend=ep.renderTo('view',{width:'100%',height:'100%'});
+   themes.forEach(t=>rend.themes.register(t[0]||'day',{body:{color:t[3]+'!important',background:t[2]}}));
+   rend.themes.select(themes[theme][0]||'day');await rend.display(b.cfi);
+   let sx;rend.on('touchstart',e=>sx=e.changedTouches[0].screenX);rend.on('touchend',e=>swipe(e.changedTouches[0].screenX-sx));
+   rend.on('relocated',l=>{b.cfi=l.start.cfi;$('num').textContent=l.start.displayed.page+' / '+l.start.displayed.total;b.pct=Math.round((l.start.index+1)/ep.spine.length*100);save(b)})}
+ }catch(err){$('view').textContent='تعذر فتح الملف. تأكد أنه سليم وغير محمي بكلمة سر.'}
+}
+async function render(){
+ const n=cur.page,p=await pdf.getPage(n);if(n!==cur.page)return;
+ const v=p.getViewport({scale:$('view').clientWidth/p.getViewport({scale:1}).width*zoom}),r=window.devicePixelRatio||1,c=document.createElement('canvas');
+ c.width=v.width*r;c.height=v.height*r;c.style.width=v.width+'px';
+ if(task)task.cancel();task=p.render({canvasContext:c.getContext('2d'),viewport:v,transform:[r,0,0,r,0,0]});
+ try{await task.promise}catch(e){return}
+ $('view').replaceChildren(c);$('view').scrollTop=0;
+ $('range').value=n;$('num').textContent=n+' / '+pdf.numPages;cur.pct=Math.round(n/pdf.numPages*100);save(cur)
+}
+function go(d){if(cur.type=='pdf'){if(!pdf)return;const n=Math.min(pdf.numPages,Math.max(1,cur.page+d));if(n!==cur.page){cur.page=n;render()}}else if(rend)d>0?rend.next():rend.prev()}
+function swipe(dx){if(Math.abs(dx)>60&&zoom<=1)go(dx>0?1:-1)}
+function size(d){zoom=Math.min(3,Math.max(.6,zoom+d));if(cur.type=='pdf'){if(pdf)render()}else if(rend)rend.themes.fontSize(Math.round(zoom*100)+'%')}
+let x0;$('view').ontouchstart=e=>x0=e.touches[0].clientX;$('view').ontouchend=e=>swipe(e.changedTouches[0].clientX-x0);
+$('next').onclick=()=>go(1);$('prev').onclick=()=>go(-1);$('zin').onclick=()=>size(.2);$('zout').onclick=()=>size(-.2);
+$('range').onchange=e=>{cur.page=+e.target.value;render()};
+$('theme').onclick=()=>{theme=(theme+1)%3;const t=themes[theme];$('reader').className=t[0];$('theme').textContent=t[1];if(rend)rend.themes.select(t[0]||'day')};
+$('close').onclick=()=>{$('reader').hidden=true;if(pdf)pdf.destroy();if(ep)ep.destroy();pdf=ep=rend=null;draw()};
+document.onkeydown=e=>{if($('reader').hidden)return;if(e.key=='ArrowLeft')go(1);if(e.key=='ArrowRight')go(-1);if(e.key=='Escape')$('close').click()};
+$('q').oninput=draw;if(hosted){$('add').parentElement.hidden=true;draw();publicBooks()}else{draw();load()}
+</script>
+</body>
+</html>
